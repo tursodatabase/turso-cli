@@ -357,9 +357,9 @@ func (d *DatabasesClient) Seed(name string, dbFile *os.File) error {
 	return nil
 }
 
-func (d *DatabasesClient) UploadDump(dbFile *os.File) (string, error) {
+func (d *DatabasesClient) UploadDump(dbFile *os.File, progress func(int64)) (string, error) {
 	url := d.URL("/dumps")
-	res, err := d.client.Upload(url, dbFile)
+	res, err := d.client.upload(url, dbFile, progress)
 	if err != nil {
 		return "", fmt.Errorf("failed to upload the dump file: %w", err)
 	}

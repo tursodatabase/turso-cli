@@ -106,16 +106,24 @@ func handleDumpURL(url string) (*turso.DBSeed, error) {
 }
 
 func handleDumpFile(client *turso.Client, file string) (*turso.DBSeed, error) {
-	dump, err := validateDumpFile(file)
+	dump, size, err := validateDumpFile(file)
 	if err != nil {
 		return nil, err
 	}
+	defer dump.Close()
 
 	start := time.Now()
 	spinner := prompt.Spinner("Uploading data...")
 	defer spinner.Stop()
 
-	dumpURL, err := client.Databases.UploadDump(dump)
+	lastPercent := int64(0)
+	dumpURL, err := client.Databases.UploadDump(dump, func(written int64) {
+		percent := min(100, written*100/size)
+		if percent != lastPercent {
+			spinner.Text(fmt.Sprintf("Uploading dump (%d%%)...", percent))
+			lastPercent = percent
+		}
+	})
 	if err != nil {
 		return nil, fmt.Errorf("could not upload dump: %w", err)
 	}
@@ -127,25 +135,29 @@ func handleDumpFile(client *turso.Client, file string) (*turso.DBSeed, error) {
 	return handleDumpURL(dumpURL)
 }
 
-func validateDumpFile(name string) (*os.File, error) {
+func validateDumpFile(name string) (*os.File, int64, error) {
 	file, err := os.Open(name)
 	if err != nil {
-		return nil, fmt.Errorf("could not open file %s: %w", name, err)
+		return nil, 0, fmt.Errorf("could not open file %s: %w", name, err)
 	}
 	fileStat, err := file.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("could not stat file %s: %w", name, err)
+		file.Close()
+		return nil, 0, fmt.Errorf("could not stat file %s: %w", name, err)
 	}
 	if fileStat.Size() == 0 {
-		return nil, errors.New("dump file is empty")
+		file.Close()
+		return nil, 0, errors.New("dump file is empty")
 	}
 	if fileStat.Size() > MaxDumpFileSizeBytes {
-		return nil, errors.New("dump file is too large. max allowed size is 2GB")
+		file.Close()
+		return nil, 0, errors.New("dump file is too large. max allowed size is 2GB")
 	}
 	if err := checkDumpFileFirstLines(name, file); err != nil {
-		return nil, fmt.Errorf("invalid dump file: %w", err)
+		file.Close()
+		return nil, 0, fmt.Errorf("invalid dump file: %w", err)
 	}
-	return file, nil
+	return file, fileStat.Size(), nil
 }
 
 func checkDumpFileFirstLines(name string, file *os.File) error {
