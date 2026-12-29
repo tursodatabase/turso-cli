@@ -201,13 +201,40 @@ func (t *Client) Put(path string, body io.Reader) (*http.Response, error) {
 }
 
 func (t *Client) Upload(path string, fileData *os.File) (*http.Response, error) {
+	return t.upload(path, fileData, nil)
+}
+
+type uploadProgressWriter struct {
+	io.Writer
+	written int64
+	report  func(int64)
+}
+
+func (w *uploadProgressWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if n > 0 {
+		w.written += int64(n)
+		w.report(w.written)
+	}
+	return n, err
+}
+
+func (t *Client) upload(path string, fileData *os.File, progress func(int64)) (*http.Response, error) {
 	body, bodyWriter := io.Pipe()
+	defer body.Close()
 	writer := multipart.NewWriter(bodyWriter)
+	req, err := t.newRequest("POST", path, body, Header("Content-Type", writer.FormDataContentType()))
+	if err != nil {
+		return nil, err
+	}
 	go func() {
 		formFile, err := writer.CreateFormFile("file", fileData.Name())
 		if err != nil {
 			bodyWriter.CloseWithError(err)
 			return
+		}
+		if progress != nil {
+			formFile = &uploadProgressWriter{Writer: formFile, report: progress}
 		}
 		if _, err := io.Copy(formFile, fileData); err != nil {
 			bodyWriter.CloseWithError(err)
@@ -215,10 +242,6 @@ func (t *Client) Upload(path string, fileData *os.File) (*http.Response, error) 
 		}
 		bodyWriter.CloseWithError(writer.Close())
 	}()
-	req, err := t.newRequest("POST", path, body, Header("Content-Type", writer.FormDataContentType()))
-	if err != nil {
-		return nil, err
-	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
